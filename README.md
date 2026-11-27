@@ -1,276 +1,143 @@
-"""
-Student Academic Performance & Attendance Analyzer
-AIA College Project | Python | Supervised Learning | Regression & Attendance Analytics
-"""
+# Student Academic Performance & Attendance Analyzer
 
-import json
-import os
+**AIA College Project | Python | Supervised Learning | Regression & Attendance Analytics**
 
-import joblib
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
-import seaborn as sns
+---
 
-from sklearn.compose import ColumnTransformer
-from sklearn.dummy import DummyRegressor
-from sklearn.ensemble import (
-    ExtraTreesRegressor,
-    HistGradientBoostingRegressor,
-    RandomForestRegressor,
-)
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LinearRegression, Ridge
-from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
-from sklearn.model_selection import KFold, cross_validate, train_test_split
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+## 1. Project overview
 
-from src.attendance_analyzer import analyze_attendance_tiers, flag_at_risk_students
+This project estimates a student's final semester exam score (`final_exam_score`, on a `0–100` scale) and evaluates attendance regularity (`attendance_percentage`, `lectures_attended`, `late_arrivals`, `medical_leaves`) alongside study habits, assignment completion, lab participation, and campus commute attributes.
 
+**Important modelling decision:** `internal_quiz_score` and `midterm_exam_score` (earlier-period internal assessment scores) are excluded from the predictor variables. While strongly correlated with `final_exam_score`, including them would leak prior examination performance into the prediction. Instead, this project models final academic outcomes purely from attendance behavior, study habits, and non-exam student attributes, while also generating early-warning advisor flags for students falling below the 75% attendance threshold.
 
-DATA_PATH = os.path.join("data", "student_academic_attendance.csv")
-OUTPUT_DIR = "outputs"
-MODEL_DIR = "models"
-RANDOM_STATE = 42
+---
 
+## 2. Dataset
 
-def load_dataset(path: str = DATA_PATH) -> pd.DataFrame:
-    """Load the Student Academic Performance & Attendance Analyzer dataset."""
-    if not os.path.exists(path):
-        raise FileNotFoundError(
-            f"Dataset file not found at {path}. Ensure data/student_academic_attendance.csv exists."
-        )
-    return pd.read_csv(path)
+* **Name:** Student Academic Performance & Attendance Analyzer Dataset (`student_academic_attendance.csv`)
+* **Type:** Structured Academic & Attendance Records (Synthetic Institutional Benchmark Dataset created for this project)
+* **Observations & Schema:** 650 student records across 22 columns (including `attendance_percentage`, `lectures_attended`, `total_lectures_held`, `weekly_self_study_hrs`, `assignment_completion_pct`, and target `final_exam_score`)
+* **File:** `data/student_academic_attendance.csv`
+* **Separator:** comma (`,`)
+* **Target:** `final_exam_score` (continuous score on a `0–100` scale)
 
+The dataset is bundled directly inside `data/student_academic_attendance.csv` so the pipeline executes immediately offline without external download failures.
 
-def main() -> None:
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    os.makedirs(MODEL_DIR, exist_ok=True)
+---
 
-    # 1. Load & inspect raw records
-    raw_df = load_dataset()
-    initial_rows = int(len(raw_df))
-    missing_count = int(raw_df.isna().sum().sum())
-    duplicate_count = int(raw_df.duplicated().sum())
+## 3. Algorithms compared
 
-    # 2. Remove exact duplicate rows
-    df = raw_df.drop_duplicates().reset_index(drop=True)
+* Dummy Regressor (mean baseline)
+* Linear Regression
+* Ridge Regression
+* Random Forest Regressor
+* Extra Trees Regressor
+* HistGradientBoosting Regressor
 
-    quality_report = {
-        "project": "Student Academic Performance & Attendance Analyzer",
-        "dataset_path": DATA_PATH,
-        "initial_records": initial_rows,
-        "total_columns": int(df.shape[1]),
-        "exact_duplicates_removed": duplicate_count,
-        "clean_records": int(len(df)),
-        "missing_values_detected": missing_count,
-        "excluded_identifier_columns": ["student_id"],
-        "excluded_leakage_columns": ["internal_quiz_score", "midterm_exam_score"],
-        "target_column": "final_exam_score",
-        "primary_attendance_feature": "attendance_percentage",
-    }
-    with open(os.path.join(OUTPUT_DIR, "data_quality_report.json"), "w", encoding="utf-8") as f:
-        json.dump(quality_report, f, indent=2)
+The best model is selected strictly by the lowest held-out test MAE. Ensemble tree models and regularized linear models are evaluated side-by-side without assuming a winner in advance: actual cross-validation and held-out test metrics determine the selected model.
 
-    # 3. Attendance vs Academic Performance Tier Analysis
-    tier_summary = analyze_attendance_tiers(df)
-    tier_summary.to_csv(os.path.join(OUTPUT_DIR, "attendance_tier_summary.csv"), index=False)
+---
 
-    # 4. Visualizations: Attendance Impact & Numeric Correlation Heatmap
-    plt.figure(figsize=(8, 5))
-    sns.regplot(
-        data=df,
-        x="attendance_percentage",
-        y="final_exam_score",
-        scatter_kws={"alpha": 0.45, "color": "#2b5c8f"},
-        line_kws={"color": "#d95f02", "linewidth": 2},
-    )
-    plt.axvline(75.0, color="#b2182b", linestyle="--", linewidth=1.3, label="75% Minimum Attendance Threshold")
-    plt.xlabel("Attendance Percentage (%)")
-    plt.ylabel("Final Exam Score (0-100)")
-    plt.title("Attendance Percentage vs Final Exam Score")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(os.path.join(OUTPUT_DIR, "attendance_vs_performance.png"), dpi=150)
-    plt.close()
+## 4. Preprocessing
 
-    numeric_cols_all = df.select_dtypes(include=[np.number])
-    plt.figure(figsize=(12, 9))
-    sns.heatmap(numeric_cols_all.corr(), annot=True, fmt=".2f", cmap="YlGnBu", linewidths=0.5)
-    plt.title("Correlation Heatmap - Attendance & Academic Features")
-    plt.tight_layout()
-    plt.savefig(os.path.join(OUTPUT_DIR, "correlation_heatmap.png"), dpi=150)
-    plt.close()
+* Check missing values and exact duplicate rows (`outputs/data_quality_report.json`).
+* Remove exact duplicate records before splitting.
+* Numeric features (`attendance_percentage`, `weekly_self_study_hrs`, `assignment_completion_pct`, `commute_minutes`, etc.): median imputation and z-score standardisation.
+* Categorical features (`department`, `gender`, `residence_type`, `extracurricular`, `internet_access`): most-frequent imputation and one-hot encoding (`handle_unknown="ignore"`).
+* Preprocessing is encapsulated inside an `sklearn` `Pipeline` and fitted exclusively on the training partition to prevent data leakage.
+* Correlation heatmap (`outputs/correlation_heatmap.png`) and attendance regression plot (`outputs/attendance_vs_performance.png`) are generated during execution.
+* `student_id`, `internal_quiz_score`, `midterm_exam_score`, and target `final_exam_score` are excluded from model input features.
 
-    # 5. Exclude student_id, internal_quiz_score, midterm_exam_score, and target final_exam_score
-    excluded_cols = ["student_id", "internal_quiz_score", "midterm_exam_score", "final_exam_score"]
-    feature_cols = [c for c in df.columns if c not in excluded_cols]
+---
 
-    X = df[feature_cols]
-    y = df["final_exam_score"]
+## 5. Train/test split and metrics
 
-    numeric_features = X.select_dtypes(include=[np.number]).columns.tolist()
-    categorical_features = X.select_dtypes(exclude=[np.number]).columns.tolist()
+* 80% training (520 students) / 20% testing (130 students)
+* Fixed `random_state=42` for full reproducibility
+* Five-fold shuffled cross-validation (`KFold(n_splits=5)`) on training data
+* Metrics: MAE, RMSE, and $R^2$ on the held-out test set; 5-fold CV MAE mean and standard deviation
 
-    # 6. 80% Train / 20% Test Split (retaining test metadata for advisor risk report)
-    train_idx, test_idx = train_test_split(
-        df.index, test_size=0.20, random_state=RANDOM_STATE
-    )
-    X_train, X_test = X.loc[train_idx], X.loc[test_idx]
-    y_train, y_test = y.loc[train_idx], y.loc[test_idx]
-    test_meta_df = df.loc[test_idx].reset_index(drop=True)
+MAE and RMSE are measured in exam score points (out of 100). Lower MAE and RMSE indicate higher accuracy; higher $R^2$ indicates stronger variance explained.
 
-    # 7. Preprocessing Pipeline (fitted on training data only)
-    numeric_pipeline = Pipeline(
-        steps=[
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
-        ]
-    )
-    categorical_pipeline = Pipeline(
-        steps=[
-            ("imputer", SimpleImputer(strategy="most_frequent")),
-            ("encoder", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
-        ]
-    )
-    preprocessor = ColumnTransformer(
-        transformers=[
-            ("num", numeric_pipeline, numeric_features),
-            ("cat", categorical_pipeline, categorical_features),
-        ]
-    )
+---
 
-    # 8. Algorithms Compared
-    candidates = {
-        "Dummy Regressor (mean baseline)": DummyRegressor(strategy="mean"),
-        "Linear Regression": LinearRegression(),
-        "Ridge Regression": Ridge(alpha=1.0),
-        "Random Forest Regressor": RandomForestRegressor(
-            n_estimators=200, random_state=RANDOM_STATE
-        ),
-        "Extra Trees Regressor": ExtraTreesRegressor(
-            n_estimators=200, random_state=RANDOM_STATE
-        ),
-        "HistGradientBoosting Regressor": HistGradientBoostingRegressor(
-            random_state=RANDOM_STATE
-        ),
-    }
+## 6. Setup and execution
 
-    cv = KFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
-    comparison_records = []
-    trained_models = {}
+Python 3.10+ recommended.
 
-    for model_name, regressor in candidates.items():
-        pipeline = Pipeline(steps=[("preprocessor", preprocessor), ("regressor", regressor)])
+```bash
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# macOS/Linux:
+source .venv/bin/activate
 
-        cv_scores = cross_validate(
-            pipeline,
-            X_train,
-            y_train,
-            cv=cv,
-            scoring="neg_mean_absolute_error",
-            n_jobs=1,
-        )
-        cv_mae = -cv_scores["test_score"]
+pip install -r requirements.txt
+python main.py
+```
 
-        pipeline.fit(X_train, y_train)
-        y_pred = pipeline.predict(X_test)
+Running `python main.py` reads `data/student_academic_attendance.csv`, runs attendance tier diagnostics, trains and evaluates all 6 regressors, and writes all reports, charts, and the serialized model to `outputs/` and `models/`.
 
-        test_mae = float(mean_absolute_error(y_test, y_pred))
-        test_rmse = float(root_mean_squared_error(y_test, y_pred))
-        test_r2 = float(r2_score(y_test, y_pred))
+---
 
-        trained_models[model_name] = (pipeline, y_pred)
-        comparison_records.append(
-            {
-                "Model": model_name,
-                "CV_MAE_Mean": round(float(cv_mae.mean()), 4),
-                "CV_MAE_Std": round(float(cv_mae.std()), 4),
-                "Test_MAE": round(test_mae, 4),
-                "Test_RMSE": round(test_rmse, 4),
-                "Test_R2": round(test_r2, 4),
-            }
-        )
+## 7. Generated files
 
-    comparison_df = pd.DataFrame(comparison_records).sort_values("Test_MAE").reset_index(drop=True)
-    comparison_df.to_csv(os.path.join(OUTPUT_DIR, "model_comparison.csv"), index=False)
+After running `python main.py`:
 
-    best_model_name = comparison_df.loc[0, "Model"]
-    best_pipeline, best_predictions = trained_models[best_model_name]
+* `outputs/model_comparison.csv`
+* `outputs/evaluation_summary.json`
+* `outputs/data_quality_report.json`
+* `outputs/attendance_tier_summary.csv`
+* `outputs/test_predictions.csv`
+* `outputs/attendance_vs_performance.png`
+* `outputs/correlation_heatmap.png`
+* `outputs/model_comparison.png`
+* `outputs/actual_vs_predicted.png`
+* `models/best_model.joblib`
 
-    # Save best model artifact
-    joblib.dump(best_pipeline, os.path.join(MODEL_DIR, "best_model.joblib"))
+### Actual Evaluation Results (`python main.py`)
 
-    # Save test predictions + student attendance advisor risk flags
-    advisor_report = flag_at_risk_students(test_meta_df, best_predictions)
-    advisor_report.to_csv(os.path.join(OUTPUT_DIR, "test_predictions.csv"), index=False)
+**Selected Best Model:** `Linear Regression`
 
-    # Save evaluation summary JSON
-    summary_payload = {
-        "project": "Student Academic Performance & Attendance Analyzer",
-        "training_samples": int(len(X_train)),
-        "testing_samples": int(len(X_test)),
-        "random_state": RANDOM_STATE,
-        "cross_validation_folds": 5,
-        "selection_metric": "Lowest held-out test MAE",
-        "selected_best_model": best_model_name,
-        "best_model_metrics": comparison_df.iloc[0].to_dict(),
-        "model_comparison": comparison_records,
-    }
-    with open(os.path.join(OUTPUT_DIR, "evaluation_summary.json"), "w", encoding="utf-8") as f:
-        json.dump(summary_payload, f, indent=2)
+| Model | CV MAE Mean | CV MAE Std | Test MAE | Test RMSE | Test R² |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Linear Regression | 3.4255 | 0.1760 | 3.5710 | 4.4770 | 0.7797 |
+| Ridge Regression | 3.4182 | 0.1815 | 3.5817 | 4.4835 | 0.7790 |
+| Random Forest Regressor | 4.2037 | 0.3666 | 3.6265 | 4.4966 | 0.7777 |
+| Extra Trees Regressor | 4.1728 | 0.2836 | 3.6350 | 4.5802 | 0.7694 |
+| HistGradientBoosting Regressor | 4.0626 | 0.3270 | 3.8756 | 4.7973 | 0.7470 |
+| Dummy Regressor (mean baseline) | 7.9654 | 0.5289 | 7.8594 | 9.6644 | -0.0266 |
 
-    # Plot 3: Model Comparison Bar Chart
-    plt.figure(figsize=(10, 5))
-    sns.barplot(data=comparison_df, x="Test_MAE", y="Model", palette="mako")
-    plt.xlabel("Held-out Test MAE (Score Points out of 100)")
-    plt.ylabel("")
-    plt.title("Model Comparison - Held-out Test MAE (Lower is Better)")
-    plt.tight_layout()
-    plt.savefig(os.path.join(OUTPUT_DIR, "model_comparison.png"), dpi=150)
-    plt.close()
+### Attendance Tier vs Academic Performance Summary
 
-    # Plot 4: Actual vs Predicted Final Exam Score
-    plt.figure(figsize=(7, 6))
-    plt.scatter(y_test, best_predictions, alpha=0.72, color="#1b7837", edgecolors="k", linewidth=0.4)
-    plt.plot([15, 100], [15, 100], "r--", linewidth=1.5, label="Ideal Prediction")
-    plt.xlabel("Actual Final Exam Score (0-100)")
-    plt.ylabel("Predicted Final Exam Score (0-100)")
-    plt.title(f"Actual vs Predicted Score ({best_model_name})")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(os.path.join(OUTPUT_DIR, "actual_vs_predicted.png"), dpi=150)
-    plt.close()
+| Attendance Tier | Students | Avg Attendance (%) | Avg Study Hrs/Wk | Mean Final Score | Median Score | Pass Rate (≥40) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Critical (<65% Attendance - Debarment Risk) | 66 | 58.25% | 11.12 | 66.10 | 65.15 | 100.0% |
+| Warning (65%-74.9% Attendance - Condonation Zone) | 127 | 70.62% | 11.59 | 74.80 | 74.90 | 100.0% |
+| Satisfactory (75%-84.9% Attendance - Eligible) | 181 | 79.67% | 11.49 | 79.95 | 80.10 | 100.0% |
+| Exemplary (85%-100% Attendance - High Regularity) | 276 | 92.17% | 11.43 | 87.97 | 88.00 | 100.0% |
 
-    print("=== Student Academic Performance & Attendance Analyzer ===")
-    print(f"Selected Best Model: {best_model_name}")
-    print(comparison_df.to_string(index=False))
+---
 
+## 8. GitHub submission
 
-if __name__ == "__main__":
-    main()
+1. Create a new public repository named `student-academic-performance-attendance-analyzer`.
+2. Upload the complete project folder (`main.py`, `src/`, `data/`, `outputs/`, `models/`, `README.md`, `requirements.txt`, and `.gitignore`).
+3. Do not upload `.venv/`, `__pycache__/`, or local environment secrets.
+4. Keep the dataset documentation and generated evaluation tables in `README.md` so reviewers can inspect results directly on GitHub.
+5. Verify that all charts inside `outputs/` render properly in the repository preview.
 
+---
 
+## 9. Limitations and responsible use
 
+* The dataset represents a structured institutional benchmark sample (650 student records); model weights should be recalibrated on local college ERP/LMS attendance logs before institutional deployment.
+* Predicted exam scores and advisor risk flags (`outputs/test_predictions.csv`) are decision-support estimates, not official grades or automated disciplinary actions.
+* Statistical correlation between attendance percentage and exam scores does not imply causation in isolation.
+* Attributes such as commute distance or internet access can reflect socioeconomic constraints; predictions should only be used to offer academic mentoring and support, never to penalize students.
+* A single 80/20 holdout split is an internal benchmark rather than a multi-semester longitudinal validation study.
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+---
 
 ## 10. Dataset & methodology citation
 
